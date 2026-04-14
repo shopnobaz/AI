@@ -1,0 +1,103 @@
+name: TechRetail AB - Test Automation CI
+
+# Triggers: push, pull request, and manual dispatch
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run Automated Tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30  # Max execution time per job
+
+    env:
+      PYTHON_VERSION: "3.11"
+      BASE_URL: "https://the-internet.herokuapp.com"
+      HEADLESS: "true"  # Sätt till "false" om du vill köra med GUI
+
+    steps:
+      # Checkout repository
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Setup Python
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'  # Aktiverar caching av pip dependencies
+
+      # Cache dependencies explicitly (extra säkerhet + kontroll)
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      # Install dependencies
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-html selenium
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+      # Install browsers (Chrome + Firefox)
+      - name: Install browsers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y google-chrome-stable firefox
+
+      # Run tests with pytest
+      - name: Run tests
+        id: pytest
+        run: |
+          mkdir -p reports
+          pytest -v \
+            --html=reports/report.html \
+            --self-contained-html \
+            --tb=long \
+            --base-url=${BASE_URL} \
+            || echo "TEST_FAILURE=true" >> $GITHUB_ENV
+
+      # Upload HTML report artifact
+      - name: Upload test report
+        if: always()  # Kör även om tester misslyckas
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report
+          path: reports/report.html
+          retention-days: 7
+
+      # Publish test summary to GitHub UI
+      - name: Publish test summary
+        if: always()
+        run: |
+          echo "## 🧪 Test Results" >> $GITHUB_STEP_SUMMARY
+          if [ -f reports/report.html ]; then
+            echo "HTML report generated and uploaded as artifact." >> $GITHUB_STEP_SUMMARY
+          else
+            echo "No report generated." >> $GITHUB_STEP_SUMMARY
+          fi
+
+      # Comment on PR if tests fail
+      - name: Comment on PR (on failure)
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: context.issue.number,
+              body: "❌ Automated tests failed. Please check the workflow logs and HTML report artifact."
+            })
+
+      # Fail job explicitly if tests failed
+      - name: Fail job if tests failed
+        if: env.TEST_FAILURE == 'true'
+        run: exit 1
